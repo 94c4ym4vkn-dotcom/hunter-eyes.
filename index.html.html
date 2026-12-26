@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Eyes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<title>Hunter Eyes</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    position: fixed;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    background: #000;
+    overflow: hidden;
+    height: 100vh;
+    height: 100dvh;
+    width: 100vw;
+    cursor: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W, H, mouseX, mouseY, time = 0;
+let lastMouseX = 0, lastMouseY = 0;
+let mouseSpeed = 0;
+let angry = 0;
+let blinkProgress = 0;
+let blinkPhase = 0;
+let blinkTimer = 0;
+let nextBlink = 3 + Math.random() * 5;
+let tearY = 0;
+let tearActive = false;
+let bloodLevel = 0;
+
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playBlinkSound() {
+  try {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.frequency.setValueAtTime(160, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.07);
+    gain.gain.setValueAtTime(0.035, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.09);
+    osc.start(audioCtx.currentTime);
+    osc.stop(audioCtx.currentTime + 0.09);
+  } catch(e) {}
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  canvas.style.width = window.innerWidth + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  mouseX = W / 2;
+  mouseY = H / 2;
+  lastMouseX = mouseX;
+  lastMouseY = mouseY;
+}
+resize();
+window.addEventListener('resize', resize);
+
+document.addEventListener('mousemove', e => {
+  mouseX = e.clientX;
+  mouseY = e.clientY;
+});
+document.addEventListener('touchmove', e => {
+  e.preventDefault();
+  mouseX = e.touches[0].clientX;
+  mouseY = e.touches[0].clientY;
+}, { passive: false });
+document.addEventListener('touchstart', e => {
+  mouseX = e.touches[0].clientX;
+  mouseY = e.touches[0].clientY;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+});
+document.addEventListener('click', () => {
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+});
+
+const SYM = {
+  sclera:  ['.', '·', '˙', '·', '⋅', 'ˑ', '˚', '⁎', '∗', '∙', '•', '․', '⋅'],
+  iris1:   ['░', '▒', '▓', '▒', '░', '▒', '▓', '░', '▒', '░'],
+  iris2:   ['▓', '█', '▓', '▒', '▓', '█', '▒', '▓', '█'],
+  pupil:   ['●', '◉', '⬤', '◍', '◎', '●', '◉', '●'],
+  vessel:  ['ˑ', '·', '˙', 'ˑ', '⋅', '˚', '․', '·'],
+  lash:    ['|', '/', '\\', '│', '╱', '╲', '┃', '║', '/', '|', '\\', '╱', '|'],
+  edge:    ['█', '▓', '█', '▒', '▓', '█', '▓'],
+  tear:    ['·', '˙', '˚', '•', '∗', '·'],
+  blood:   ['*', '+', 'x', '×', '∗', '✱', '*', '+'],
+  crack:   ['/', '\\', '─', '│', '╱', '╲', '/', '\\']
+};
+
+function ch(arr, s) {
+  return arr[Math.abs(Math.floor(s * 17.13)) % arr.length];
+}
+
+function lerpColor(a, b, t) {
+  const ar = parseInt(a.slice(1,3),16), ag = parseInt(a.slice(3,5),16), ab = parseInt(a.slice(5,7),16);
+  const br = parseInt(b.slice(1,3),16), bg = parseInt(b.slice(3,5),16), bb = parseInt(b.slice(5,7),16);
+  const r = Math.round(ar + (br-ar)*t);
+  const g = Math.round(ag + (bg-ag)*t);
+  const bl = Math.round(ab + (bb-ab)*t);
+  return `rgb(${r},${g},${bl})`;
+}
+
+function drawEye(eyeCX, eyeCY, lookX, lookY, isLeft, pupilBase) {
+  const COLS = 58;
+  const ROWS = 25;
+  const cellW = Math.min(W * 0.40 / COLS, H * 0.42 / ROWS);
+  const cellH = cellW * 1.05;
+  const fs = cellW * 1.2;
+
+  ctx.font = `bold ${fs}px "Courier New", monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const distToMouse = Math.sqrt((mouseX-eyeCX)**2 + (mouseY-eyeCY)**2);
+  const pupilSize = pupilBase + Math.min(1.15, distToMouse / (Math.min(W,H)*0.35));
+
+  const dx = lookX - eyeCX;
+  const dy = lookY - eyeCY;
+  const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+  const str = Math.min(dist / (Math.min(W,H)*0.32), 1);
+  const offX = (dx/dist) * str * 8.5;
+  const offY = (dy/dist) * str * 5.2;
+  const pCX = COLS/2 + offX;
+  const pCY = ROWS/2 + offY;
+
+  const sideLook = Math.abs(offX) / 8.5;
+
+  const irisOut = lerpColor('#241510', '#4a1010', angry);
+  const irisMid = lerpColor('#4a2e18', '#8a2020', angry);
+  const irisIn  = lerpColor('#7a4e28', '#c04020', angry);
+
+  // Ресницы верхние
+  for (let i = 1; i < COLS-1; i++) {
+    const nx = (i - COLS/2) / (COLS/2);
+    const curve = Math.max(0, 1 - nx*nx * 1.05);
+    const count = Math.floor(2 + curve * 7);
+
+    for (let k = 0; k < count; k++) {
+      const spread = (k - count/2) * 0.35;
+      const baseX = eyeCX + (i - COLS/2 + spread) * cellW;
+      const baseY = eyeCY - (ROWS/2) * cellH - 1;
+      const blinkOffset = blinkProgress * cellH * 3.2;
+      const len = 4 + curve * 7 + Math.sin(time*1.5 + i*0.4)*0.5;
+      const angle = -0.55 + nx * 0.9;
+
+      for (let t = 0; t < len; t++) {
+        const px = baseX + Math.sin(angle) * t * cellW * 0.48;
+        const py = baseY - Math.cos(angle) * t * cellH * 0.42 + blinkOffset * 0.2;
+        const seed = time*2.5 + i*5 + k*9 + t;
+        ctx.globalAlpha = (0.95 - t*0.07) * (1 - blinkProgress*0.4);
+        ctx.fillStyle = '#050505';
+        ctx.fillText(ch(SYM.lash, seed), px, py);
+      }
+    }
+  }
+
+  // Ресницы нижние
+  for (let i = 4; i < COLS-4; i++) {
+    const nx = (i - COLS/2) / (COLS/2);
+    const curve = Math.max(0, 1 - nx*nx * 1.4);
+    if (Math.random() > 0.4 * curve) continue;
+
+    const baseX = eyeCX + (i - COLS/2) * cellW;
+    const baseY = eyeCY + (ROWS/2) * cellH + 1 - blinkProgress * cellH * 2;
+    const len = 1.8 + curve * 2.5;
+    const angle = 0.5 + nx * 0.6;
+
+    for (let t = 0; t < len; t++) {
+      const px = baseX + Math.sin(angle) * t * cellW * 0.4;
+      const py = baseY + Math.cos(angle) * t * cellH * 0.4;
+      const seed = time*1.9 + i*6 + t*4;
+      ctx.globalAlpha = 0.55 - t*0.12;
+      ctx.fillStyle = '#050505';
+      ctx.fillText(ch(SYM.lash, seed+15), px, py);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Глаз
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      let nx = (c - COLS/2) / (COLS/2 * 0.98);
+      let ny = (r - ROWS/2) / (ROWS/2 * 0.70);
+
+      // Positive canthal tilt
+      const tilt = isLeft ? nx * 0.22 : -nx * 0.22;
+      ny = ny - tilt;
+
+      let almond = nx*nx*(1.02 + Math.abs(nx)*0.45) + ny*ny*1.50;
+
+      // Hooded upper lid
+      if (ny < -0.1) {
+        almond += (-ny - 0.1) * 0.45;
+      }
+
+      if (blinkProgress > 0.02) {
+        const close = blinkProgress * 0.7;
+        almond += close * 1.8;
+        if (ny < 0) almond += close * 1.1 * (-ny);
+      }
+
+      if (almond > 1.05) continue;
+
+      const x = eyeCX + (c - COLS/2) * cellW;
+      const y = eyeCY + (r - ROWS/2) * cellH;
+
+      const px = c - pCX;
+      const py = r - pCY;
+      const pd = Math.sqrt(px*px + py*py);
+
+      const irisRot = time * 0.35;
+      const seed = time*4.5 + c*2.3 + r*3.1 + Math.sin(time*0.8 + c*0.12)*9;
+
+      let char = ' ';
+      let color = '#000';
+      let a = 1;
+
+      if (almond > 0.86) {
+        char = ch(SYM.edge, seed);
+        color = '#0c0c0c';
+      }
+      else if (pd < pupilSize) {
+        char = ch(SYM.pupil, seed);
+        color = '#010101';
+      }
+      else if (pd < pupilSize + 1.9) {
+        char = ch(SYM.iris1, seed + irisRot);
+        color = irisIn;
+      }
+      else if (pd < pupilSize + 4.2) {
+        const ang = Math.atan2(py, px) + irisRot;
+        const n = Math.sin(ang*12 + pd*2.4 + time*0.7);
+        if (n > 0.2) {
+          char = ch(SYM.iris1, seed + irisRot);
+          color = irisMid;
+        } else {
+          char = ch(SYM.iris2, seed + irisRot);
+          color = irisOut;
+        }
+      }
+      else if (pd < pupilSize + 6.0) {
+        char = ch(SYM.iris2, seed + irisRot);
+        color = irisOut;
+      }
+      else {
+        const lashShadow = (ny < -0.05) ? 0.2 + (-ny)*0.35 : 0;
+        const vesselBoost = 0.82 - sideLook * 0.18;
+        const v = Math.sin(c*2.4 + r*2.0 + time*0.45) * Math.cos(r*1.5 + c*0.95);
+
+        if (bloodLevel > 0.15 && almond < 0.8) {
+          const bloodNoise = Math.sin(c*3.1 + r*2.7 + time*0.2) * Math.cos(r*1.8 + c*1.2);
+          const crackNoise = Math.sin(c*4.5 - r*3.2) * Math.cos(c*2.1 + r*4.0);
+
+          if (bloodNoise > 0.75 - bloodLevel * 0.4) {
+            char = ch(SYM.blood, seed + 50);
+            color = lerpColor('#8b0000', '#cc2020', bloodLevel);
+            a = 0.45 + bloodLevel * 0.45;
+          } else if (crackNoise > 0.7 - bloodLevel * 0.35) {
+            char = ch(SYM.crack, seed + 70);
+            color = lerpColor('#5a1010', '#a02020', bloodLevel);
+            a = 0.4 + bloodLevel * 0.4;
+          } else if (v > vesselBoost && almond < 0.75) {
+            char = ch(SYM.vessel, seed);
+            color = lerpColor('#a86868', '#d04040', sideLook * 0.7 + angry*0.3 + bloodLevel*0.3);
+            a = 0.35 + sideLook * 0.35 + bloodLevel * 0.2;
+          } else {
+            char = ch(SYM.sclera, seed);
+            if (lashShadow > 0) color = lerpColor('#f2f0e8', '#a09888', lashShadow);
+            else if (almond > 0.6) color = '#d5d0c4';
+            else color = '#f2f0e8';
+          }
+        } else if (v > vesselBoost && almond < 0.75) {
+          char = ch(SYM.vessel, seed);
+          color = lerpColor('#a86868', '#d04040', sideLook * 0.7 + angry*0.3);
+          a = 0.35 + sideLook * 0.35;
+        } else {
+          char = ch(SYM.sclera, seed);
+          if (lashShadow > 0) color = lerpColor('#f2f0e8', '#a09888', lashShadow);
+          else if (almond > 0.6) color = '#d5d0c4';
+          else color = '#f2f0e8';
+        }
+      }
+
+      const hx = pCX - 2.0;
+      const hy = pCY - 1.6;
+      const hd = Math.sqrt((c-hx)**2 + (r-hy)**2);
+      if (hd < 1.5 && pd < pupilSize + 5) {
+        char = '●';
+        color = '#ffffff';
+        a = 0.95;
+      } else if (hd < 2.6 && hd > 1.6 && pd < pupilSize + 4.5) {
+        char = ch(SYM.sclera, seed+11);
+        color = '#e8e8e8';
+        a = 0.7;
+      }
+
+      if (isLeft) {
+        if (c > COLS*0.84 && r > ROWS*0.5 && r < ROWS*0.78 && almond < 0.95) {
+          if (Math.sin(time*3 + c) > 0.7) {
+            char = '•'; color = '#d0e8ff'; a = 0.8;
+          }
+        }
+      } else {
+        if (c < COLS*0.16 && r > ROWS*0.5 && r < ROWS*0.78 && almond < 0.95) {
+          if (Math.sin(time*3 + c + 5) > 0.7) {
+            char = '•'; color = '#d0e8ff'; a = 0.8;
+          }
+        }
+      }
+
+      ctx.globalAlpha = a * (1 - blinkProgress * 0.35);
+      ctx.fillStyle = color;
+      ctx.fillText(char, x, y);
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  if (tearActive) {
+    const tearX = isLeft ? eyeCX + COLS*0.28*cellW : eyeCX - COLS*0.28*cellW;
+    const startY = eyeCY + ROWS*0.38*cellH;
+    const ty = startY + tearY * cellH * 1.1;
+    ctx.globalAlpha = Math.max(0, 1 - tearY / 18);
+    ctx.fillStyle = '#a0d0ff';
+    ctx.font = `bold ${fs*0.9}px "Courier New", monospace`;
+    ctx.fillText(ch(SYM.tear, time*5 + tearY), tearX, ty);
+    if (tearY > 1) {
+      ctx.globalAlpha = Math.max(0, 0.5 - tearY / 20);
+      ctx.fillText('·', tearX, ty - cellH*0.7);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
+function draw() {
+  time += 0.055;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  const dxm = mouseX - lastMouseX;
+  const dym = mouseY - lastMouseY;
+  mouseSpeed = Math.sqrt(dxm*dxm + dym*dym);
+  angry = Math.min(1, angry * 0.92 + (mouseSpeed > 25 ? 0.15 : 0));
+
+  if (mouseSpeed > 40) {
+    bloodLevel = Math.min(1, bloodLevel + 0.08);
+  } else {
+    bloodLevel = Math.max(0, bloodLevel - 0.012);
+  }
+
+  blinkTimer += 0.016;
+  if (blinkPhase === 0 && blinkTimer > nextBlink) {
+    blinkPhase = 1;
+    playBlinkSound();
+  }
+  if (blinkPhase === 1) {
+    blinkProgress += 0.18;
+    if (blinkProgress >= 0.85) {
+      blinkProgress = 0.85;
+      blinkPhase = 2;
+    }
+  } else if (blinkPhase === 2) {
+    blinkProgress -= 0.14;
+    if (blinkProgress <= 0) {
+      blinkProgress = 0;
+      blinkPhase = 0;
+      blinkTimer = 0;
+      nextBlink = 3.5 + Math.random() * 6;
+      if (Math.random() < 0.3) {
+        tearActive = true;
+        tearY = 0;
+      }
+    }
+  }
+
+  if (tearActive) {
+    tearY += 0.18;
+    if (tearY > 20) {
+      tearActive = false;
+      tearY = 0;
+    }
+  }
+
+  const gap = Math.min(W * 0.23, 190);
+  const eyeY = H / 2;
+
+  drawEye(W/2 - gap, eyeY, mouseX, mouseY, true,  2.5);
+  drawEye(W/2 + gap, eyeY, mouseX, mouseY, false, 1.85);
+
+  lastMouseX = mouseX;
+  lastMouseY = mouseY;
+}
+
+function loop() {
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
